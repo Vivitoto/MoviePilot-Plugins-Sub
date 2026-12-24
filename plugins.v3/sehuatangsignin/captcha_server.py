@@ -64,13 +64,6 @@ _captcha_sessions: dict = {}
 _sessions_lock = threading.Lock()
 _DEFAULT_SESSION_STORE_PATH = os.path.join(tempfile.gettempdir(), "sehuatangsignin_captcha_sessions.json")
 _SESSION_STORE_PATH = os.environ.get("SEHUATANG_CAPTCHA_SESSION_STORE", _DEFAULT_SESSION_STORE_PATH)
-# Compatibility bridge: older/stale relay instances may still read the default
-# temp-file store. Mirror session state there so producer and relay do not split-brain
-# during plugin hot reloads or reverse-proxy target drift.
-_LEGACY_SESSION_STORE_PATH = os.environ.get(
-    "SEHUATANG_CAPTCHA_LEGACY_SESSION_STORE",
-    _DEFAULT_SESSION_STORE_PATH,
-)
 _SESSION_LOCK_PATH = f"{_SESSION_STORE_PATH}.lock"
 _SITE_CAPTCHA_LOCK_PATH = f"{_SESSION_STORE_PATH}.site.lock"
 _browser_sessions: dict = {}
@@ -125,11 +118,7 @@ def site_captcha_lock():
 
 
 def _session_store_paths() -> list[str]:
-    paths = []
-    for path in (_SESSION_STORE_PATH, _LEGACY_SESSION_STORE_PATH):
-        if path and path not in paths:
-            paths.append(path)
-    return paths
+    return [_SESSION_STORE_PATH] if _SESSION_STORE_PATH else []
 
 
 def _merge_session(target: dict, key: str, incoming: dict):
@@ -553,9 +542,8 @@ def create_app():
         return {
             "ok": True,
             "plugin": "SehuatangSignin",
-            "version": "1.2.3",
+            "version": "1.3.3",
             "sessionStorePath": _SESSION_STORE_PATH,
-            "legacySessionStorePath": _LEGACY_SESSION_STORE_PATH,
             "sessionCount": session_count,
             "sampleSessionKeys": sample_keys,
         }
