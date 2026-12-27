@@ -24,6 +24,19 @@ from app.schemas import NotificationType
 from app.schemas.types import EventType
 
 
+DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+)
+
+
+def _looks_like_cf_challenge(text: str) -> bool:
+    low = (text or "").lower()
+    return any(m in low for m in (
+        "just a moment", "请稍候", "cf-chl", "challenge-platform", "challenges.cloudflare.com"
+    ))
+
+
 class _SigninPageParser(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -71,7 +84,7 @@ class SijisheSignIn(_PluginBase):
     plugin_name = "司机签到"
     plugin_desc = "自动登录并完成论坛签到。"
     plugin_icon = "https://raw.githubusercontent.com/Vivitoto/MoviePilot-Plugins-Sub/main/icons/sijishe-v2.png"
-    plugin_version = "1.2.3"
+    plugin_version = "1.2.4"
     plugin_author = "Vivitoto"
     author_url = "https://github.com/Vivitoto"
     plugin_config_prefix = "sijishe_"
@@ -88,6 +101,7 @@ class SijisheSignIn(_PluginBase):
     _username = ""
     _password = ""
     _manual_cookies = ""
+    _user_agent = ""
     _proxy_url = ""
     _base_url = "https://xsijishe.com"
     _timeout = 20
@@ -123,6 +137,7 @@ class SijisheSignIn(_PluginBase):
                 self._username = str(config.get("username") or "").strip()
                 self._password = str(config.get("password") or "")
                 self._manual_cookies = str(config.get("manual_cookies") or "").strip()
+                self._user_agent = str(config.get("user_agent") or "").strip()
                 self._proxy_url = str(config.get("proxy_url") or "").strip()
                 self._base_url = str(config.get("base_url") or "https://xsijishe.com").strip().rstrip("/")
                 self._timeout = max(1, int(config.get("timeout") or 20))
@@ -166,6 +181,7 @@ class SijisheSignIn(_PluginBase):
             "username": self._username,
             "password": self._password,
             "manual_cookies": self._manual_cookies,
+            "user_agent": self._user_agent,
             "proxy_url": self._proxy_url,
             "base_url": self._base_url,
             "timeout": self._timeout,
@@ -245,6 +261,7 @@ class SijisheSignIn(_PluginBase):
                                         {'component': 'VCol', 'props': {'cols': 12, 'md': 6}, 'content': [{'component': 'VTextField', 'props': {'model': 'uid', 'label': 'UID（可选）', 'placeholder': '如 747026'}}]},
                                         {'component': 'VCol', 'props': {'cols': 12, 'md': 6}, 'content': [{'component': 'VTextField', 'props': {'model': 'base_url', 'label': '站点地址', 'placeholder': 'https://xsijishe.com'}}]},
                                         {'component': 'VCol', 'props': {'cols': 12}, 'content': [{'component': 'VTextarea', 'props': {'model': 'manual_cookies', 'label': '手动 Cookie（敏感凭据，可替代账号密码）', 'rows': 3, 'auto-grow': True, 'placeholder': '从已登录浏览器复制 Cookie，优先于账号密码'}}]},
+                                        {'component': 'VCol', 'props': {'cols': 12}, 'content': [{'component': 'VTextField', 'props': {'model': 'user_agent', 'label': 'User-Agent（可选）', 'placeholder': '留空使用内置默认 UA；填写需与获取 cf_clearance 的浏览器一致'}}]},
                                         {'component': 'VCol', 'props': {'cols': 12, 'md': 6}, 'content': [{'component': 'VTextField', 'props': {'model': 'proxy_url', 'label': '代理地址', 'placeholder': 'http://127.0.0.1:7890'}}]},
                                         {'component': 'VCol', 'props': {'cols': 12, 'md': 6}, 'content': [{'component': 'VTextField', 'props': {'model': 'timeout', 'label': '请求超时（秒）', 'type': 'number', 'placeholder': '20'}}]},
                                     ]
@@ -300,6 +317,7 @@ class SijisheSignIn(_PluginBase):
             "username": "",
             "password": "",
             "manual_cookies": "",
+            "user_agent": "",
             "proxy_url": "",
             "base_url": "https://xsijishe.com",
             "timeout": 20,
@@ -485,7 +503,7 @@ class SijisheSignIn(_PluginBase):
     def _session(self) -> requests.Session:
         session = requests.Session()
         session.headers.update({
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "User-Agent": (self._user_agent or DEFAULT_USER_AGENT),
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
             "Accept-Language": "zh-CN,zh;q=0.9",
             "Accept-Encoding": "gzip, deflate, br",
@@ -1274,6 +1292,9 @@ class SijisheSignIn(_PluginBase):
                 return False, "登录结果未知"
                 
         except RequestException as e:
+            resp = getattr(e, "response", None)
+            if resp is not None and resp.status_code == 403 and _looks_like_cf_challenge(resp.text or ""):
+                return False, "被 Cloudflare 验证拦截（403），请更新手动 Cookie（含 cf_clearance）并填写与该浏览器一致的 User-Agent"
             return False, "登录请求失败"
         except Exception as e:
             return False, "登录异常"
