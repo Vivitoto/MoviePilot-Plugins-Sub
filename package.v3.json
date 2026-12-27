@@ -56,11 +56,12 @@
     "name": "98签到",
     "description": "98签到辅助：推送验证码链接，手动验证后继续提交签到。",
     "labels": "签到,手动验证,消息通知,验证码",
-    "version": "1.3.2",
+    "version": "1.3.4",
     "author": "Vivitoto",
     "icon": "https://raw.githubusercontent.com/Vivitoto/MoviePilot-Plugins-Sub/main/icons/shtsignin.png",
     "level": 1,
     "history": {
+      "v1.3.4": "适配 98 站新版验证码接口：改为 POST misc.php?mod=captcha&scene=sign&action=get 取题、action=check 提交 captcha_id+value 换 ticket，再以 captcha_ticket 提交 sign_v2；验证码获取失败时的日志与提示同步调整。",
       "v1.3.2": "去除插件名称、介绍与展示文案中的自用标识，迁移至 MoviePilot-Plugins-Sub 仓库。",
       "v1.3.1": "优化自动回帖候选扫描与重试：未找到合适候选帖时在当日窗口内重排同一次尝试且不记录/通知；真实失败才消耗尝试次数；新增每轮最大扫描页数配置，支持按版块翻页扫描候选帖。",
       "v1.3.0": "修复自动回帖详情页表格内容重复显示的问题：截断单元格不再同时在 td 和内部 div 写入相同文本，避免 MoviePilot 渲染时一条记录在同一格重复两遍。",

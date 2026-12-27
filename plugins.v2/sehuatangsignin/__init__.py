@@ -65,7 +65,7 @@ class SehuatangSignin(_PluginBase):
     plugin_name = "98签到"
     plugin_desc = "98签到辅助：推送验证码链接，手动验证后继续提交签到。"
     plugin_icon = "https://raw.githubusercontent.com/Vivitoto/MoviePilot-Plugins-Sub/main/icons/shtsignin.png"
-    plugin_version = "1.3.3"
+    plugin_version = "1.3.4"
     plugin_author = "Vivitoto"
     author_url = "https://github.com/Vivitoto"
     plugin_config_prefix = "sehuatang_signin_"
@@ -4068,6 +4068,7 @@ class SehuatangSignin(_PluginBase):
                         cap_type,
                         cookies,
                         browser_session_key=captcha_session_id,
+                        captcha_id=captcha_data.get("captcha_id"),
                     )
 
                     if not ok and check_result.get("data") != "safe_gate" and round_no < max_rounds:
@@ -4082,7 +4083,11 @@ class SehuatangSignin(_PluginBase):
                 if ok:
                     steps.append("验证码通过 ✅")
                     logger.info(f"[SehuatangSignin] [{account_id}] 验证码通过，提交签到...")
-                    sign_result = complete_signin(fs_sid, cookies, browser_session_key=captcha_session_id)
+                    sign_result = complete_signin(
+                        fs_sid, cookies,
+                        browser_session_key=captcha_session_id,
+                        ticket=check_result.get("ticket") or "",
+                    )
                     code = sign_result.get("code", -1)
                     msg = sign_result.get("message", "")
                     steps.append(f"签到结果：{msg}")

@@ -15,7 +15,7 @@ import threading
 import time
 import traceback
 from datetime import datetime
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlencode
 
 import requests
 
@@ -779,6 +779,15 @@ def set_base_url(url: str):
     global BASE_URL
     clean = (url or "").strip().rstrip("/")
     BASE_URL = clean or "https://sehuatang.net"
+
+
+def _captcha_api_url(action: str) -> str:
+    """98 新版验证码接口：misc.php?mod=captcha&scene=sign&action=get|check"""
+    return f"{BASE_URL}/misc.php?mod=captcha&scene=sign&action={action}"
+
+
+def _sign_v2_url() -> str:
+    return f"{BASE_URL}/plugin.php?id=dd_sign&ac=sign_v2"
 
 
 def _proxy_param() -> dict | None:
@@ -1612,35 +1621,52 @@ def _json_from_html_or_text(text: str) -> dict:
 
 
 def _browser_fetch_captcha(session_key: str, cookies: list) -> dict:
-    response = _browser_fetch_text(session_key, "GET", f"{BASE_URL}/misc.php?mod=captcha")
+    # 98 新版验证码流程：POST misc.php?mod=captcha&scene=sign&action=get
+    response = fs_browser_session_post(
+        session_key, _captcha_api_url("get"), "", cookies,
+        headers={"Accept": "*/*", "X-Requested-With": "XMLHttpRequest"},
+        referer_url=f"{BASE_URL}/plugin.php?id=dd_sign",
+    )
     _merge_state_cookies(session_key, cookies)
     if response.get("error"):
         return {"error": "browser_error", "message": response.get("error"), "via": response.get("via")}
-    if _is_cf_challenge_html(response.get("text") or ""):
+    text = response.get("html") or response.get("text") or ""
+    if _is_cf_challenge_html(text):
         return {"code": 403, "error": "cf_challenge", "message": "浏览器验证码 fetch 被 Cloudflare challenge 拦截", "via": response.get("via")}
-    cap = _json_from_html_or_text(response.get("text") or "")
+    cap = _json_from_html_or_text(text)
     cap.setdefault("http_status", response.get("status"))
     cap.setdefault("via", response.get("via"))
     return cap
 
 
-def _browser_submit_check(session_key: str, answer: str, cookies: list) -> dict:
-    response = _browser_fetch_text(session_key, "POST", f"{BASE_URL}/misc.php?mod=captcha&action=check", answer)
+def _browser_submit_check(session_key: str, answer: str, cookies: list,
+                          captcha_id: str | None = None) -> dict:
+    body = urlencode({"captcha_id": captcha_id or "", "value": answer})
+    response = fs_browser_session_post(
+        session_key, _captcha_api_url("check"), body, cookies,
+        headers={"Accept": "*/*", "X-Requested-With": "XMLHttpRequest"},
+        referer_url=f"{BASE_URL}/plugin.php?id=dd_sign",
+    )
     _merge_state_cookies(session_key, cookies)
     if response.get("error"):
         return {"code": 599, "message": response.get("error"), "data": "browser_error", "via": response.get("via")}
-    result = _parse_check_html(response.get("text") or "")
+    result = _parse_check_html(response.get("html") or response.get("text") or "")
     result.setdefault("http_status", response.get("status"))
     result.setdefault("via", response.get("via"))
     return result
 
 
-def _browser_complete_signin(session_key: str, cookies: list) -> dict:
-    response = _browser_fetch_text(session_key, "GET", f"{BASE_URL}/plugin.php?id=dd_sign&ac=sign_v2")
+def _browser_complete_signin(session_key: str, cookies: list, ticket: str | None = None) -> dict:
+    body = urlencode({"captcha_ticket": ticket or ""})
+    response = fs_browser_session_post(
+        session_key, _sign_v2_url(), body, cookies,
+        headers={"Accept": "*/*", "X-Requested-With": "XMLHttpRequest"},
+        referer_url=f"{BASE_URL}/plugin.php?id=dd_sign",
+    )
     _merge_state_cookies(session_key, cookies)
     if response.get("error"):
         return {"code": 599, "message": response.get("error"), "via": response.get("via")}
-    result = _json_from_html_or_text(response.get("text") or "")
+    result = _json_from_html_or_text(response.get("html") or response.get("text") or "")
     result.setdefault("http_status", response.get("status"))
     result.setdefault("via", response.get("via"))
     return result
@@ -1671,6 +1697,42 @@ def _direct_check_post(fs_sid: str, url: str, body: str, cookies: list) -> dict:
         return result
     except Exception as e:
         return {"code": 599, "message": f"direct check failed: {e}", "data": "direct_error"}
+
+
+def _direct_captcha_session(fs_sid: str) -> requests.Session:
+    session = requests.Session()
+    proxy = _proxy_url_cache.strip()
+    if proxy:
+        session.proxies.update({"http": proxy, "https": proxy})
+    headers = _browser_fetch_headers(fs_sid, content_type="application/x-www-form-urlencoded", include_origin=True)
+    headers["X-Requested-With"] = "XMLHttpRequest"
+    session.headers.update({k: v for k, v in headers.items() if v})
+    return session
+
+
+def _direct_captcha_post(fs_sid: str, url: str, body: str, cookies: list) -> dict:
+    session = _direct_captcha_session(fs_sid)
+    for c in cookies or []:
+        if not c.get("name"):
+            continue
+        session.cookies.set(
+            c.get("name"), c.get("value", ""),
+            domain=c.get("domain") or ".sehuatang.net",
+            path=c.get("path") or "/",
+        )
+    try:
+        resp = session.post(url, data=body or "", timeout=30)
+        _merge_response_cookiejar(cookies, session.cookies)
+        result = _parse_check_html(resp.text)
+        result.setdefault("http_status", resp.status_code)
+        result.setdefault("via", "direct")
+        return result
+    except Exception as e:
+        return {"code": 599, "message": f"direct captcha post failed: {e}", "data": "direct_error", "via": "direct"}
+
+
+def _direct_captcha_fetch(fs_sid: str, cookies: list) -> dict:
+    return _direct_captcha_post(fs_sid, _captcha_api_url("get"), "", cookies)
 
 
 def fs_post(fs_sid: str, url: str, body: str, cookies: list) -> dict:
@@ -1719,7 +1781,8 @@ def fetch_captcha_for_account(fs_sid: str, cookies: list, max_retries: int | Non
     if max_retries is None:
         max_retries = 4
     attempt = 0
-    deadline = time.time() + max(1, int(max_wait_seconds or 300))
+    started_at = time.time()
+    deadline = started_at + max(1, int(max_wait_seconds or 300))
     use_browser = False
     if browser_session_key:
         use_browser = _create_browser_state(browser_session_key, fs_sid, cookies) is not None
@@ -1742,9 +1805,10 @@ def fetch_captcha_for_account(fs_sid: str, cookies: list, max_retries: int | Non
         if use_browser:
             cap = _browser_fetch_captcha(browser_session_key, cookies)
         else:
-            html = fs_get(fs_sid, f"{BASE_URL}/misc.php?mod=captcha", cookies, headers=_captcha_headers(fs_sid))
-            cap = extract_json(html)
+            cap = _direct_captcha_fetch(fs_sid, cookies)
         code = cap.get("code")
+        if code not in (None, 200) and cap.get("message"):
+            logger.warning(f"[SehuatangCaptcha] Captcha API returned code={code}: {cap.get('message')}")
         if code == 429:
             logger.warning("[SehuatangCaptcha] Captcha endpoint returned 429; stop retrying this account")
             return {"error": "rate_limited", "message": "验证码接口 429 限流，本账号本轮停止获取"}
@@ -1770,7 +1834,11 @@ def fetch_captcha_for_account(fs_sid: str, cookies: list, max_retries: int | Non
             logger.info(f"[SehuatangCaptcha] Attempt {attempt}: got unsupported drag, refreshing slowly")
         else:
             logger.info(f"[SehuatangCaptcha] Attempt {attempt}: got unsupported {cap_type}, retrying with jitter")
-    logger.warning(f"[SehuatangCaptcha] Captcha fetch timed out after {max_wait_seconds}s")
+    logger.warning(
+        f"[SehuatangCaptcha] Captcha fetch gave up after {attempt} attempt(s) in "
+        f"{int(max(0, time.time() - started_at))}s (cap {max_wait_seconds}s): "
+        "no supported captcha obtained"
+    )
     return None
 
 
@@ -1793,34 +1861,30 @@ def check_sign_status(fs_sid: str, cookies: list) -> tuple:
 
 
 def submit_check(fs_sid: str, answer: str, cap_type: str, cookies: list,
-                 browser_session_key: str | None = None) -> tuple:
-    """Submit raw captcha answer. Returns (ok, result_dict)."""
+                 browser_session_key: str | None = None,
+                 captcha_id: str | None = None) -> tuple:
+    """Submit captcha answer to the new API (captcha_id + value). Returns (ok, result_dict)."""
     if browser_session_key and _get_browser_state(browser_session_key):
-        result = _browser_submit_check(browser_session_key, answer, cookies)
+        result = _browser_submit_check(browser_session_key, answer, cookies, captcha_id=captcha_id)
         logger.info(
             f"[SehuatangCaptcha] Persistent browser check result via {result.get('via')}: "
             f"{result.get('data') or result.get('message')}"
         )
     else:
-        result = fs_post(fs_sid, f"{BASE_URL}/misc.php?mod=captcha&action=check", answer, cookies)
+        body = urlencode({"captcha_id": captcha_id or "", "value": answer})
+        result = _direct_captcha_post(fs_sid, _captcha_api_url("check"), body, cookies)
     ok = result.get("data") == "ok"
     logger.info(f"[SehuatangCaptcha] Check {cap_type} answer={answer}: {'OK' if ok else result.get('data','?')}")
     return ok, result
 
 
-def complete_signin(fs_sid: str, cookies: list, browser_session_key: str | None = None) -> dict:
-    """Complete the sign-in after captcha passes."""
+def complete_signin(fs_sid: str, cookies: list, browser_session_key: str | None = None,
+                    ticket: str | None = None) -> dict:
+    """Complete the sign-in after captcha passes (submit captcha_ticket to sign_v2)."""
     if browser_session_key and _get_browser_state(browser_session_key):
-        return _browser_complete_signin(browser_session_key, cookies)
-    # HAR-confirmed: page JS calls sign_v2 via same-origin browser fetch, not a
-    # top-level navigation. Match that shape to avoid subtle session/timing drift.
-    html = fs_get(
-        fs_sid,
-        f"{BASE_URL}/plugin.php?id=dd_sign&ac=sign_v2",
-        cookies,
-        headers=_browser_fetch_headers(fs_sid, include_origin=False),
-    )
-    return extract_json(html)
+        return _browser_complete_signin(browser_session_key, cookies, ticket=ticket)
+    body = urlencode({"captcha_ticket": ticket or ""})
+    return _direct_captcha_post(fs_sid, _sign_v2_url(), body, cookies)
 
 
 app = create_app() if Flask is not None else None
