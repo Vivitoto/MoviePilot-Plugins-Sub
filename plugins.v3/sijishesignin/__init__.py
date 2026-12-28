@@ -84,7 +84,7 @@ class SijisheSignIn(_PluginBase):
     plugin_name = "司机签到"
     plugin_desc = "自动登录并完成论坛签到。"
     plugin_icon = "https://raw.githubusercontent.com/Vivitoto/MoviePilot-Plugins-Sub/main/icons/sijishe-v2.png"
-    plugin_version = "1.2.4"
+    plugin_version = "1.2.5"
     plugin_author = "Vivitoto"
     author_url = "https://github.com/Vivitoto"
     plugin_config_prefix = "sijishe_"
@@ -1224,6 +1224,12 @@ class SijisheSignIn(_PluginBase):
             except Exception:
                 pass
             for name in added_names:
+                # 保留 Cloudflare clearance 等票据：后续回退账号密码登录时同样要过盾
+                if not name:
+                    continue
+                lname = name.lower()
+                if lname.startswith("cf_") or lname.startswith("__cf") or lname.startswith("cf_chl"):
+                    continue
                 try:
                     session.cookies.clear(domain=host, path="/", name=name)
                 except KeyError:
