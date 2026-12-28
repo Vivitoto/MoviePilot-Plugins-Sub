@@ -84,7 +84,7 @@ class SijisheSignIn(_PluginBase):
     plugin_name = "司机签到"
     plugin_desc = "自动登录并完成论坛签到。"
     plugin_icon = "https://raw.githubusercontent.com/Vivitoto/MoviePilot-Plugins-Sub/main/icons/sijishe-v2.png"
-    plugin_version = "1.2.5"
+    plugin_version = "1.2.6"
     plugin_author = "Vivitoto"
     author_url = "https://github.com/Vivitoto"
     plugin_config_prefix = "sijishe_"
@@ -256,8 +256,8 @@ class SijisheSignIn(_PluginBase):
                                 {
                                     'component': 'VRow',
                                     'content': [
-                                        {'component': 'VCol', 'props': {'cols': 12, 'md': 6}, 'content': [{'component': 'VTextField', 'props': {'model': 'username', 'label': '用户名'}}]},
-                                        {'component': 'VCol', 'props': {'cols': 12, 'md': 6}, 'content': [{'component': 'VTextField', 'props': {'model': 'password', 'label': '密码', 'type': 'password'}}]},
+                                        {'component': 'VCol', 'props': {'cols': 12, 'md': 6}, 'content': [{'component': 'VTextField', 'props': {'model': 'username', 'label': '用户名（站点登录已加滑块验证，账密登录不可用，请用手动 Cookie）'}}]},
+                                        {'component': 'VCol', 'props': {'cols': 12, 'md': 6}, 'content': [{'component': 'VTextField', 'props': {'model': 'password', 'label': '密码（同上，已不可用）', 'type': 'password'}}]},
                                         {'component': 'VCol', 'props': {'cols': 12, 'md': 6}, 'content': [{'component': 'VTextField', 'props': {'model': 'uid', 'label': 'UID（可选）', 'placeholder': '如 747026'}}]},
                                         {'component': 'VCol', 'props': {'cols': 12, 'md': 6}, 'content': [{'component': 'VTextField', 'props': {'model': 'base_url', 'label': '站点地址', 'placeholder': 'https://xsijishe.com'}}]},
                                         {'component': 'VCol', 'props': {'cols': 12}, 'content': [{'component': 'VTextarea', 'props': {'model': 'manual_cookies', 'label': '手动 Cookie（敏感凭据，可替代账号密码）', 'rows': 3, 'auto-grow': True, 'placeholder': '从已登录浏览器复制 Cookie，优先于账号密码'}}]},
@@ -1234,9 +1234,10 @@ class SijisheSignIn(_PluginBase):
                     session.cookies.clear(domain=host, path="/", name=name)
                 except KeyError:
                     pass
-            if not (self._username and self._password):
-                return False, "Cookie 无效、已过期或登录态无法确认；未执行签到"
-            self._log_step("Cookie 验证失败，回退账号密码登录")
+            # 站点登录页已启用滑块验证（.xsj-scap / seccodeverify），requests 无法通过；
+            # 回退账密只会白白消耗登录尝试次数，这里直接报错让人更新 Cookie。
+            return False, ("手动 Cookie 登录态已失效：请在手机上重新登录后复制新的 Cookie 填入手动 Cookie"
+                           "（cf_clearance 由容器定时自动刷新，无需手填）；账号密码登录需滑块验证，已不再回退")
         if not (self._username and self._password):
             return False, "未配置账号密码或手动 Cookie"
         return self._login_password(session)
@@ -1254,6 +1255,9 @@ class SijisheSignIn(_PluginBase):
             resp = session.get(login_form_url, timeout=self._timeout)
             resp.raise_for_status()
             
+            if "seccodeverify" in resp.text or "xsj-scap" in resp.text:
+                return False, "站点登录页启用了滑块验证，账号密码登录不可用，请填写手动 Cookie"
+
             formhash = self._get_formhash(resp.text)
             loginhash = self._get_loginhash(resp.text)
             
