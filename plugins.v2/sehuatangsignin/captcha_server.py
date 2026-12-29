@@ -8,6 +8,7 @@ import json
 import os
 import random
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -542,7 +543,7 @@ def create_app():
         return {
             "ok": True,
             "plugin": "SehuatangSignin",
-            "version": "1.3.3",
+            "version": "1.3.5",
             "sessionStorePath": _SESSION_STORE_PATH,
             "sessionCount": session_count,
             "sampleSessionKeys": sample_keys,
@@ -1768,6 +1769,72 @@ def _strip_data_uri(value: str) -> str:
     return value or ""
 
 
+def _image_dimensions_from_base64(b64_text: str):
+    """从 base64 图片数据解析真实像素尺寸（PNG / JPEG / GIF / WebP）。"""
+    if not b64_text:
+        return None
+    try:
+        raw = base64.b64decode(b64_text)
+    except Exception:
+        return None
+    try:
+        if raw[:8] == b"\x89PNG\r\n\x1a\n" and len(raw) >= 24:
+            w, h = struct.unpack(">II", raw[16:24])
+            return (w, h)
+        if raw[:2] == b"\xff\xd8":
+            i = 2
+            while i + 9 <= len(raw):
+                if raw[i] != 0xFF:
+                    i += 1
+                    continue
+                marker = raw[i + 1]
+                if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
+                    i += 2
+                    continue
+                seg_len = struct.unpack(">H", raw[i + 2:i + 4])[0]
+                if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                    h, w = struct.unpack(">HH", raw[i + 5:i + 9])
+                    return (w, h)
+                i += 2 + seg_len
+            return None
+        if raw[:6] in (b"GIF87a", b"GIF89a") and len(raw) >= 10:
+            w, h = struct.unpack("<HH", raw[6:10])
+            return (w, h)
+        if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP" and len(raw) >= 30:
+            chunk = raw[12:16]
+            if chunk == b"VP8X":
+                w = 1 + int.from_bytes(raw[24:27], "little")
+                h = 1 + int.from_bytes(raw[27:30], "little")
+                return (w, h)
+            if chunk == b"VP8 ":
+                w = struct.unpack("<H", raw[26:28])[0] & 0x3FFF
+                h = struct.unpack("<H", raw[28:30])[0] & 0x3FFF
+                return (w, h)
+            if chunk == b"VP8L":
+                bits = int.from_bytes(raw[21:25], "little")
+                w = (bits & 0x3FFF) + 1
+                h = ((bits >> 14) & 0x3FFF) + 1
+                return (w, h)
+    except Exception:
+        return None
+    return None
+
+
+def _fill_image_dimensions(data: dict) -> None:
+    """用图片真实像素尺寸补齐 master / thumb 宽高。
+
+    新版验证码接口（misc.php?mod=captcha&scene=sign&action=get）不再返回
+    master_width / master_height：模板会退回默认 300x220 并用 object-fit: fill
+    渲染，rotate 的 220x220 方图就被拉扁变形了。
+    """
+    md = _image_dimensions_from_base64(data.get("master_b64") or "")
+    if md:
+        data["master_width"], data["master_height"] = md
+    td = _image_dimensions_from_base64(data.get("thumb_b64") or "")
+    if td:
+        data["thumb_width"], data["thumb_height"] = td
+
+
 def fetch_captcha_for_account(fs_sid: str, cookies: list, max_retries: int | None = None,
                               max_wait_seconds: int = 300,
                               browser_session_key: str | None = None) -> dict | None:
@@ -1823,6 +1890,7 @@ def fetch_captcha_for_account(fs_sid: str, cookies: list, max_retries: int | Non
         if cap_type in supported_types:
             data["master_b64"] = _strip_data_uri(data.get("master_image_base64", ""))
             data["thumb_b64"] = _strip_data_uri(data.get("thumb_image_base64", ""))
+            _fill_image_dimensions(data)
             logger.info(
                 f"[SehuatangCaptcha] Got supported {cap_type} after {attempt} attempt(s); "
                 f"master={data.get('master_width')}x{data.get('master_height')} "
